@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import traceback
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -212,7 +213,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(app.hot.status())
                 if method == "POST":
                     body = json.loads(self.body() or b"{}")
-                    return self.send_json(app.hot.configure(body.get("root"), body.get("enabled"), body.get("keep_days")))
+                    if body.get("clean_now"):
+                        count, size = app.hot.clean_done()
+                        app.hot.last_cleaned = {"time": time.time(), "count": count, "bytes": size}
+                        app.updater.clean_old()
+                        return self.send_json(app.hot.status() | {"cleaned": {"count": count, "bytes": size}})
+                    return self.send_json(app.hot.configure(body.get("root"), body.get("enabled"), body.get("keep_days"), body.get("keep_outputs")))
             if p == ["update"]:
                 if method == "GET":
                     return self.send_json(app.updater.status() | {"updated_from": app.updater.updated_from})

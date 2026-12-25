@@ -202,16 +202,44 @@ class HotFolder(unittest.TestCase):
         (bir / "Obradjeno" / "beleška.txt").write_text("ostaje", encoding="utf-8")
         ten_days = time.time() - 10 * 86400
         os.utime(old, (ten_days, ten_days))
-        self.assertEqual(self.app.hot.clean_done(), 0)           # default: never delete
+        err_old, err_txt = bir / "Greske" / "Loš.pdf", bir / "Greske" / "Loš.pdf.greska.txt"
+        out_old, out_new = bir / "XML" / "Stari.xml", bir / "XML" / "Novi.xml"
+        ulaz_old = bir / "Ulaz" / "čeka.txt"
+        for f in (err_old, err_txt, out_old, out_new, ulaz_old):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b"x" * 1000)
+        for f in (err_old, err_txt, out_old, ulaz_old):
+            os.utime(f, (ten_days, ten_days))
+        self.assertEqual(self.app.hot.clean_done(), (0, 0))      # default: never delete
         status = self.app.hot.configure(keep_days=5)
         self.assertEqual(status["keep_days"], 5)
-        self.assertEqual(self.app.hot.clean_done(), 1)
+        count, size = self.app.hot.clean_done()
+        self.assertEqual(count, 3)                                # Obradjeno PDF + Greske PDF + its .greska.txt
         self.assertFalse(old.exists())
+        self.assertFalse(err_old.exists() or err_txt.exists())
         self.assertTrue(new.exists())
         self.assertTrue((bir / "Obradjeno" / "beleška.txt").exists())
+        self.assertTrue(out_old.exists())                         # outputs stay unless asked
+        self.assertTrue(ulaz_old.exists())                        # Ulaz is never touched
+        self.app.hot.configure(keep_outputs=True)
+        self.assertEqual(self.app.hot.clean_done()[0], 1)
+        self.assertFalse(out_old.exists())
+        self.assertTrue(out_new.exists())
         with self.assertRaises(ValueError):
             self.app.hot.configure(keep_days=-1)
-        self.assertEqual(json.loads((self.app.root / "settings.json").read_text(encoding="utf-8"))["keep_done_days"], 5)
+        saved = json.loads((self.app.root / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual((saved["keep_done_days"], saved["keep_outputs"]), (5, True))
+
+    def test_clean_lightens_archive(self):
+        """The program's own archive loses originals and big previews after the same number of days."""
+        job = self.app.jobs.create("Star posao 26000.pdf", b"%PDF-1.4" + b"x" * 5000, {"id": "x", "name": "x", "printshop": "Birograf"})
+        self.app.jobs.update(job["id"], status="completed", created=time.time() - 20 * 86400)
+        self.app.hot.configure(keep_days=14)
+        count, size = self.app.hot.clean_done()
+        self.assertGreaterEqual(count, 1)
+        self.assertGreaterEqual(size, 5000)
+        self.assertFalse((self.app.jobs.path(job["id"]) / "source.pdf").exists())
+        self.assertTrue(self.app.jobs.get(job["id"])["light"])
 
 
 if __name__ == "__main__":

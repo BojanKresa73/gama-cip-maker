@@ -152,6 +152,18 @@ class Updates(unittest.TestCase):
             self.assertNotIn("powershell", text.lower())
             self.assertIn("/CURRENTUSER", Path(app.updater.write_batch(setup, 1, None, False)).read_text(encoding="utf-8"))
 
+    def test_old_installers_removed(self):
+        app = self.app()
+        up = app.updater
+        folder = up.folder
+        folder.mkdir(parents=True, exist_ok=True)
+        names = [f"GamaCIPMaker-Setup-{v}.{e}" for v in ("0.9.0", up.current, "99.0.0") for e in ("exe", "log")] + ["launcher.log"]
+        for n in names:
+            (folder / n).write_bytes(b"x")
+        self.assertEqual(up.clean_old(), 4)
+        self.assertEqual(sorted(f.name for f in folder.iterdir() if f.name in names),
+                         ["GamaCIPMaker-Setup-99.0.0.exe", "GamaCIPMaker-Setup-99.0.0.log", "launcher.log"])
+
     def test_remembers_previous_version(self):
         app = self.app()
         app.updater.settings["last_version"] = "1.0.0"

@@ -356,9 +356,12 @@ function renderHot(){
       <div class="row"><label class="check"><input type="checkbox" id="hon" ${h.enabled?"checked":""}>Uključeno</label>
         <button class="btn ghost" id="hopen">Otvori</button><button class="btn ghost" id="hchange">Promeni folder</button></div></div>
       <div class="row" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line);gap:10px">
-        <span class="small">Obrađene PDF-ove iz <b>Obradjeno</b> briši posle</span>
+        <span class="small"><b>Stare fajlove</b> briši posle</span>
         <select id="hkeep" style="width:auto">${(h.keep_choices||[0,5,14,30,90]).map(d=>`<option value="${d}" ${+h.keep_days===d?"selected":""}>${d?d+" dana":"nikad (ne briši)"}</option>`).join("")}</select>
-        <span class="small muted">PressPerCent u Eurodream-u briše posle 5 dana. Briše se samo PDF iz Obradjeno — XML/PPF, Greske i arhiva u programu ostaju.</span></div></div>
+        <label class="check small"><input type="checkbox" id="hkeepout" ${h.keep_outputs?"checked":""} ${h.keep_days?"":"disabled"}>i gotove fajlove u XML / PPF / PDF</label>
+        <button class="btn ghost" id="hclean" ${h.keep_days?"":"disabled"}>Očisti sada</button>
+        <span class="small muted" style="flex-basis:100%">Briše se: PDF iz <b>Obradjeno</b>, sve iz <b>Greske</b>, a u arhivi programa originalni PDF i veliki pregledi starijih poslova (vrednosti po zonama ostaju)${h.keep_outputs?", i gotovi XML/PPF/PDF fajlovi":""}. Folder <b>Ulaz</b> se nikad ne dira. Program čisti sam jednom na sat.
+        ${h.last_cleaned?` Poslednje čišćenje: ${new Date(h.last_cleaned.time*1000).toLocaleString("sr-Latn-RS")} — ${h.last_cleaned.count} fajlova, ${(h.last_cleaned.bytes/1e6).toFixed(0)} MB.`:""}</span></div></div>
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:12px;margin:0 0 20px">${(h.folders||[]).map(f=>{
         const l=f.last; const lc = l ? (l.status==="OK"?"ok":"bad") : "";
         return `<div class="fcard">
@@ -376,7 +379,11 @@ function renderHot(){
     <div class="seps" style="margin:0">${ev || `<div class="muted small">Još nema poslova iz hot foldera.</div>`}</div>`;
   $("#hon").onchange = async e => { try{ S.hot = await api("POST","/api/hot",{enabled:e.target.checked}); renderHot(); }catch(x){ toast(x.message,true); } };
   $("#hopen").onclick = () => openPath(h.root);
-  $("#hkeep").onchange = async e => { try{ S.hot = await api("POST","/api/hot",{keep_days:+e.target.value}); toast(+e.target.value ? `Obrađeni PDF-ovi brišu se posle ${e.target.value} dana.` : "Obrađeni PDF-ovi se ne brišu."); renderHot(); }catch(x){ toast(x.message,true); } };
+  $("#hkeepout").onchange = async e => { try{ S.hot = await api("POST","/api/hot",{keep_outputs:e.target.checked}); toast(e.target.checked ? "Brišu se i stari XML/PPF/PDF fajlovi." : "Gotovi XML/PPF/PDF fajlovi se ne brišu."); renderHot(); }catch(x){ toast(x.message,true); } };
+  $("#hclean").onclick = async () => { const b=$("#hclean"); b.disabled=true; b.textContent="Čistim…";
+    try{ const r = await api("POST","/api/hot",{clean_now:true}); S.hot = r; toast(r.cleaned.count ? `Obrisano ${r.cleaned.count} starih fajlova (${(r.cleaned.bytes/1e6).toFixed(0)} MB).` : "Nema fajlova starijih od izabranog broja dana."); renderHot(); }
+    catch(x){ toast(x.message,true); b.disabled=false; b.textContent="Očisti sada"; } };
+  $("#hkeep").onchange = async e => { try{ S.hot = await api("POST","/api/hot",{keep_days:+e.target.value}); toast(+e.target.value ? `Stari fajlovi se brišu posle ${e.target.value} dana.` : "Stari fajlovi se ne brišu."); renderHot(); }catch(x){ toast(x.message,true); } };
   $("#hchange").onclick = async () => { const p = hasDialogs() ? await pickFolder() : prompt("Nova putanja glavnog foldera:", h.root); if (p) saveRoot(p); };
   document.querySelectorAll("[data-open]").forEach(b => b.onclick = e => { e.stopPropagation(); openPath(b.dataset.open); });
   document.querySelectorAll("[data-job]").forEach(b => b.onclick = e => { e.preventDefault(); if (b.dataset.job) openHotJob(b.dataset.job); });
@@ -941,8 +948,9 @@ const HELP = [
 <p>Za svaku štampariju vidite koliko je PDF-ova danas obrađeno, koliko je grešaka i koji je bio poslednji. Ispod je spisak poslednjih poslova — klik na posao otvara pregled po separacijama. Dugmad <b>Ulaz</b> i <b>XML/PPF</b> otvaraju foldere. Broj na meniju „Hot folderi“ pokazuje koliko je poslova završeno otkad ste poslednji put gledali tu stranu.</p>
 <h3>Kopija u drugi folder</h3>
 <p>U profilu mašine (odeljak <b>Hot folder</b>) možete upisati <b>„Kopiraj izlaz i u folder“</b> — npr. mrežni folder iz kog konzola mašine čita fajlove. Izlaz se tada piše i u XML/PPF folder i u taj folder. Ako kopija ne uspe (mreža nedostupna), posao je ipak gotov, ali dobijate upozorenje.</p>
-<h3>Brisanje starih PDF-ova</h3>
-<p>Na strani „Hot folderi“ birate posle koliko dana se brišu PDF-ovi iz <b>Obradjeno</b> (podrazumevano: nikad). Briše se samo PDF iz Obradjeno; izlazni fajlovi, Greske i arhiva u programu ostaju.</p>
+<h3>Brisanje starih fajlova</h3>
+<p>Na strani „Hot folderi“ birate posle koliko dana se brišu stari fajlovi (podrazumevano: nikad). Tada se brišu PDF-ovi iz <b>Obradjeno</b>, sve iz <b>Greske</b>, a u arhivi programa originalni PDF i veliki pregledi starijih poslova; vrednosti po zonama i male sličice ostaju, pa se posao i dalje vidi u arhivi. Ako štiklirate <b>„i gotove fajlove u XML / PPF / PDF“</b>, brišu se i izlazni fajlovi — uključite to samo ako ih konzola mašine ne čita kasnije iz tog foldera. Folder <b>Ulaz</b> se nikad ne dira.</p>
+<p>Program čisti sam jednom na sat; dugme <b>„Očisti sada“</b> čisti odmah i kaže koliko je obrisano. Stari instaleri programa se brišu sami.</p>
 <div class="note warn"><b>Program mora biti pokrenut</b> (ikonica pored sata) da bi hot folderi radili. PDF ubačen dok program ne radi biće obrađen čim se program pokrene.</div>`],
 
 ["errors", "Kada nešto ne uspe", `

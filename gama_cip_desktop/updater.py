@@ -329,6 +329,19 @@ class Updater:
             "} catch { Note ('GREŠKA: ' + $_.Exception.Message) }",
         ])
 
+    def clean_old(self):
+        """Remove downloaded installers (and their logs) of this version and older ones."""
+        removed = 0
+        for f in self.folder.glob("GamaCIPMaker-Setup-*"):
+            m = re.match(r"GamaCIPMaker-Setup-(\d+(?:\.\d+)*)\.(exe|log)$", f.name)
+            if m and parse_version(m[1]) <= parse_version(self.current):
+                try:
+                    f.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+        return removed
+
     def install(self, force=False):
         """Start the silent installer and close the program. Returns a message for the window."""
         info = self.installer or {}
@@ -378,6 +391,10 @@ class Updater:
 
     # ------------------------------------------------------------ background
     def start(self):
+        try:
+            self.clean_old()
+        except Exception:  # noqa: BLE001
+            LOG.exception("Stari instaleri nisu obrisani")
         threading.Thread(target=self._loop, daemon=True, name="cip-update").start()
 
     def _loop(self):

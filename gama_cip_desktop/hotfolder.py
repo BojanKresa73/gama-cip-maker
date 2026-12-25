@@ -76,6 +76,7 @@ class HotFolders:
         self.stop = threading.Event()
         self.last_clean = 0
         self.last_shape = None
+        self.last_cleaned = None
         self.settings = self._load()
         self.thread = threading.Thread(target=self._loop, daemon=True, name="cip-hotfolder")
         self.thread.start()
@@ -122,7 +123,7 @@ class HotFolders:
         except (TypeError, ValueError):
             return 0
 
-    def configure(self, root=None, enabled=None, keep_days=None):
+    def configure(self, root=None, enabled=None, keep_days=None, keep_outputs=None):
         with self.lock:
             if root is not None:
                 root = Path(str(root).strip().strip('"'))
@@ -146,6 +147,9 @@ class HotFolders:
                 if keep_days < 0 or keep_days > 3650:
                     raise ValueError("Broj dana mora biti između 0 i 3650.")
                 self.settings["keep_done_days"] = keep_days
+                self.last_clean = 0
+            if keep_outputs is not None:
+                self.settings["keep_outputs"] = bool(keep_outputs)
                 self.last_clean = 0
             self._save()
             if self.enabled:
@@ -213,7 +217,8 @@ class HotFolders:
                             "today_ok": sum(1 for e in today if e["status"] == "OK"),
                             "today_errors": sum(1 for e in today if e["status"] == "GREŠKA"), "last": last})
         return {"root": str(self.root) if self.root else None, "enabled": self.enabled, "seq": self.seq,
-                "keep_days": self.keep_days, "keep_choices": list(KEEP_CHOICES),
+                "keep_days": self.keep_days, "keep_choices": list(KEEP_CHOICES), "keep_outputs": self.keep_outputs,
+                "last_cleaned": self.last_cleaned,
                 "folders": sorted(folders, key=lambda f: f["base"].lower()), "events": list(self.events)[::-1][:100]}
 
     def activity(self, since=0):
@@ -239,7 +244,9 @@ class HotFolders:
                     self._scan(pid, item)
                 if self.keep_days and time.time() - self.last_clean > CLEAN_SECONDS:
                     self.last_clean = time.time()
-                    self.clean_done(layout)
+                    count, size = self.clean_done(layout)
+                    if count:
+                        self.last_cleaned = {"time": time.time(), "count": count, "bytes": size}
             except Exception:  # noqa: BLE001 - the watcher must keep running
                 LOG.exception("Greška u praćenju hot foldera")
 
@@ -253,30 +260,50 @@ class HotFolders:
                         os.replace(f, unique(item["in"] / f.name))
                         LOG.info("Vraćeno u Ulaz posle prekida: %s", f.name)
 
-    def clean_done(self, layout=None):
-        """Delete PDFs from Obradjeno older than keep_days (like PressPerCent's "Delete processed jobs after").
+    @property
+    def keep_outputs(self):
+        return bool(self.settings.get("keep_outputs", False))
 
-        Only *.pdf directly in Obradjeno; age is the time the file was moved there. Returns the count.
+    def clean_done(self, layout=None, days=None):
+        """Delete old files (like PressPerCent's "Delete processed jobs after"), returns (count, bytes).
+
+        Always: PDFs in Obradjeno and everything in Greske (PDF + .greska.txt).
+        With "keep_outputs" also the finished files in XML / PPF / PDF.
+        Only files directly in those folders (never Ulaz, never sub-folders); age = time the file got there.
         """
-        days = self.keep_days
+        days = self.keep_days if days is None else days
         if not days:
-            return 0
+            return 0, 0
         limit = time.time() - days * 86400
-        removed = 0
+        removed, size = 0, 0
         for item in (layout or self.layout()).values():
-            folder = item["done"]
-            if not folder.is_dir():
-                continue
-            for f in folder.iterdir():
-                try:
-                    if f.is_file() and f.suffix.lower() == ".pdf" and f.stat().st_mtime < limit:
-                        f.unlink()
-                        removed += 1
-                except OSError:
-                    LOG.warning("Nije obrisan stari fajl %s", f)
+            targets = [(item["done"], (".pdf",)), (item["errors"], None)]
+            if self.keep_outputs:
+                targets.append((item["out"], None))
+            for folder, suffixes in targets:
+                if not folder.is_dir():
+                    continue
+                for f in folder.iterdir():
+                    try:
+                        if not f.is_file() or f.name.startswith(".") or (suffixes and f.suffix.lower() not in suffixes):
+                            continue
+                        st = f.stat()
+                        if st.st_mtime < limit:
+                            f.unlink()
+                            removed += 1
+                            size += st.st_size
+                    except OSError:
+                        LOG.warning("Nije obrisan stari fajl %s", f)
+        # The program's own archive: originals and big previews of jobs older than the same number of days
+        # (values per zone and small pictures stay, so the archive still shows every job).
+        jobs = getattr(self.app, "jobs", None)
+        if jobs is not None:
+            light, light_size = jobs.lighten(days)
+            removed += light
+            size += light_size
         if removed:
-            LOG.info("Obradjeno: obrisano %d PDF-ova starijih od %d dana", removed, days)
-        return removed
+            LOG.info("Čišćenje: obrisano %d fajlova (%.1f MB) starijih od %d dana", removed, size / 1e6, days)
+        return removed, size
 
     def _scan(self, pid, item):
         folder = item["in"]
@@ -401,6 +428,10 @@ class HotFolders:
             target = unique(item["errors"] / original)
             if Path(claimed).exists():
                 os.replace(claimed, target)
+                try:
+                    os.utime(target)   # age in Greske counts from the failure
+                except OSError:
+                    pass
             stamp = datetime.datetime.now().strftime("%d.%m.%Y. %H:%M")
             (target.with_name(target.name + ".greska.txt")).write_text(
                 f"{original}\r\nŠtamparija: {profile.get('printshop')} · Profil: {profile.get('name')}\r\n"

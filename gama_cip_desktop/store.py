@@ -371,18 +371,25 @@ class JobStore:
             if job["status"] not in ("queued", "processing"):
                 self.delete(job["id"])
 
-    def lighten(self):
+    def lighten(self, days=None):
         """Older jobs keep their data and small previews; large files (source PDF, plate views,
-        full-size PNG, exports) are removed after LIGHT_AFTER_DAYS days."""
-        limit = time.time() - self.LIGHT_AFTER_DAYS * 86400
+        full-size PNG, exports) are removed after LIGHT_AFTER_DAYS days (or `days`). Returns (jobs, bytes)."""
+        limit = time.time() - (days or self.LIGHT_AFTER_DAYS) * 86400
+        count, size = 0, 0
         for summary in self.all():
             if summary["light"] or summary["created"] >= limit or summary["status"] in ("queued", "processing"):
                 continue
             folder = self.path(summary["id"])
-            (folder / "source.pdf").unlink(missing_ok=True)
+            heavy = [folder / "source.pdf"]
             results = folder / "results"
             if results.is_dir():
-                for f in results.iterdir():
-                    if re.search(r"(\.view-\d+\.(png|jpg)|\.view\.jpg|\.PNG|^export-.*)$", f.name):
-                        f.unlink(missing_ok=True)
+                heavy += [f for f in results.iterdir() if re.search(r"(\.view-\d+\.(png|jpg)|\.view\.jpg|\.PNG|^export-.*)$", f.name)]
+            for f in heavy:
+                try:
+                    size += f.stat().st_size
+                    f.unlink()
+                except OSError:
+                    pass
             self.update(summary["id"], light=True)
+            count += 1
+        return count, size
